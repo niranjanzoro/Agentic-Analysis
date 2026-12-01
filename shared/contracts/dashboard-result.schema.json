@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dashboard-result.schema.json",
+  "title": "Dashboard specification paired with referenced analytics artifacts",
+  "type": "object",
+  "required": ["dashboard", "results"],
+  "properties": {
+    "dashboard": { "$ref": "dashboard-spec.schema.json" },
+    "results": {
+      "type": "object",
+      "additionalProperties": { "$ref": "analytics-result.schema.json" }
+    }
+  },
+  "additionalProperties": false
+}

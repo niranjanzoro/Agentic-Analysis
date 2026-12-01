@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "visualization-spec.schema.json",
+  "title": "Renderer-neutral visualization specification",
+  "type": "object",
+  "required": [
+    "spec_version", "task", "mark", "encodings", "aggregation", "cardinality",
+    "accessibility_description", "alternatives", "rationale"
+  ],
+  "properties": {
+    "spec_version": { "const": "1.0" },
+    "task": { "type": "string", "minLength": 1 },
+    "mark": { "type": "string", "minLength": 1 },
+    "encodings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["field", "data_type"],
+        "properties": {
+          "field": { "type": "string", "minLength": 1 },
+          "data_type": {
+            "enum": ["quantitative", "temporal", "nominal", "ordinal", "unknown"]
+          },
+          "title": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "aggregation": { "type": ["string", "null"] },
+    "cardinality": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "accessibility_description": { "type": "string" },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["mark", "rationale"],
+        "properties": {
+          "mark": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "rationale": { "type": "string" }
+  },
+  "additionalProperties": false
+}

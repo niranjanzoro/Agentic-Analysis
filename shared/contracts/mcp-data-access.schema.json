@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcp-data-access.schema.json",
+  "title": "MCPDataAccessContract",
+  "description": "Source-neutral application, capability, metadata, relationship, and read-query contract.",
+  "definitions": {
+    "identifier": { "type": "string", "minLength": 1 },
+    "application": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "$ref": "#/definitions/identifier" },
+        "kind": { "type": "string" },
+        "metadata_available": { "type": "boolean" },
+        "display_name": { "type": "string" },
+        "query_dialect": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": true
+    },
+    "capability": {
+      "type": "object",
+      "required": ["id", "read_only"],
+      "properties": {
+        "id": { "$ref": "#/definitions/identifier" },
+        "tool": { "$ref": "#/definitions/identifier" },
+        "read_only": { "type": "boolean" },
+        "input_schema": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "column": {
+      "type": "object",
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/definitions/identifier" },
+        "type": { "type": "string" },
+        "nullable": { "type": "boolean" },
+        "primary_key": { "type": "boolean" },
+        "semantic_type": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "relationship": {
+      "type": "object",
+      "required": ["table_id", "constrained_columns", "referred_table", "referred_columns"],
+      "properties": {
+        "table_id": { "$ref": "#/definitions/identifier" },
+        "constrained_columns": { "type": "array", "items": { "$ref": "#/definitions/identifier" } },
+        "referred_table": { "$ref": "#/definitions/identifier" },
+        "referred_columns": { "type": "array", "items": { "$ref": "#/definitions/identifier" } }
+      },
+      "additionalProperties": true
+    },
+    "queryRequest": {
+      "type": "object",
+      "required": ["application_id", "query"],
+      "properties": {
+        "application_id": { "$ref": "#/definitions/identifier" },
+        "query": { "type": "string", "minLength": 1 },
+        "parameters": { "type": "object" },
+        "limit": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "structuredError": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "queryResult": {
+      "type": "object",
+      "description": "Raw, source-neutral MCP result accepted by the core normalizer.",
+      "properties": {
+        "columns": { "type": "array" },
+        "fields": { "type": "array" },
+        "rows": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              { "type": "object", "additionalProperties": true },
+              { "type": "array" }
+            ]
+          }
+        },
+        "metadata": { "type": "object", "additionalProperties": true },
+        "next_cursor": {},
+        "truncated": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

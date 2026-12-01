@@ -1,0 +1,116 @@
+x-demo-mcp: &demo-mcp
+  build: ./connectors/demo_mcp
+  env_file: .env
+  environment:
+    MYSQL_HOST: mysql
+    MCP_PORT: 8090
+  depends_on:
+    mysql:
+      condition: service_healthy
+
+services:
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+  ollama-model:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull \"$$OLLAMA_MODEL\""]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:?Set OLLAMA_MODEL in .env}
+    depends_on:
+      ollama:
+        condition: service_healthy
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      MYSQL_HOST: mysql
+      LANGUAGE_MODEL_PROVIDER: ${LANGUAGE_MODEL_PROVIDER:-app.providers.ollama:OllamaLanguageModelProvider}
+      LANGUAGE_MODEL_OPTIONS_JSON: '{"base_url":"${OLLAMA_BASE_URL:-http://ollama:11434}","model":"${OLLAMA_MODEL:?Set OLLAMA_MODEL in .env}","timeout_seconds":${OLLAMA_TIMEOUT_SECONDS:-120}}'
+    ports:
+      - "${API_PORT:-8000}:${API_PORT:-8000}"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      ollama-model:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; urllib.request.urlopen('http://localhost:' + os.environ['API_PORT'] + '/health')\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_MCP_SERVER_IDS: ${VITE_MCP_SERVER_IDS:-}
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+  demo-mcp-crm:
+    <<: *demo-mcp
+    environment:
+      MYSQL_HOST: mysql
+      MCP_PORT: 8090
+      MCP_SERVER_ID: demonstration-crm
+      MCP_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:?Set MCP_SERVICE_TOKEN in .env}
+      MCP_CONTEXT_PUBLIC_KEYS_JSON: ${MCP_CONTEXT_PUBLIC_KEYS_JSON:-{}}
+      MCP_CONTEXT_SIGNING_KEY: ${MCP_CONTEXT_SIGNING_KEY:-}
+      DEMO_DATABASES: ${DEMO_CRM_DATABASE:-demo_crm}
+    expose:
+      - "8090"
+  demo-mcp-erp:
+    <<: *demo-mcp
+    environment:
+      MYSQL_HOST: mysql
+      MCP_PORT: 8090
+      MCP_SERVER_ID: demonstration-erp
+      MCP_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:?Set MCP_SERVICE_TOKEN in .env}
+      MCP_CONTEXT_PUBLIC_KEYS_JSON: ${MCP_CONTEXT_PUBLIC_KEYS_JSON:-{}}
+      MCP_CONTEXT_SIGNING_KEY: ${MCP_CONTEXT_SIGNING_KEY:-}
+      DEMO_DATABASES: ${DEMO_ERP_DATABASE:-demo_erp}
+    expose:
+      - "8090"
+  demo-mcp-hrms:
+    <<: *demo-mcp
+    environment:
+      MYSQL_HOST: mysql
+      MCP_PORT: 8090
+      MCP_SERVER_ID: demonstration-hrms
+      MCP_SERVICE_TOKEN: ${MCP_SERVICE_TOKEN:?Set MCP_SERVICE_TOKEN in .env}
+      MCP_CONTEXT_PUBLIC_KEYS_JSON: ${MCP_CONTEXT_PUBLIC_KEYS_JSON:-{}}
+      MCP_CONTEXT_SIGNING_KEY: ${MCP_CONTEXT_SIGNING_KEY:-}
+      DEMO_DATABASES: ${DEMO_HRMS_DATABASE:-demo_hrms}
+    expose:
+      - "8090"
+  mysql:
+    image: mysql:8.4
+    command: ["--port=${MYSQL_PORT:-3306}"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE in .env}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_PORT: ${MYSQL_PORT:-3306}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./demo-data/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -P $${MYSQL_PORT} -u root -p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+volumes:
+  mysql-data:
+  ollama-data:

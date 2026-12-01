@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-state.schema.json",
+  "title": "Source-neutral analytics agent state",
+  "$defs": {
+    "semanticFilter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attribute", "operator", "value"],
+      "properties": {
+        "attribute": { "type": "string", "minLength": 1 },
+        "operator": { "type": "string", "minLength": 1 },
+        "value": {}
+      }
+    },
+    "semanticIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["question"],
+      "properties": {
+        "metric": { "type": ["string", "null"] },
+        "dimensions": { "type": "array", "items": { "type": "string" } },
+        "filters": { "type": "array", "items": { "$ref": "#/$defs/semanticFilter" } },
+        "time_range": { "type": ["string", "null"] },
+        "aggregation": { "type": ["string", "null"] },
+        "question": { "type": "string", "minLength": 1 },
+        "clarification_needed": { "type": "boolean" },
+        "clarification_question": { "type": ["string", "null"] }
+      }
+    },
+    "conversationTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_message"],
+      "properties": {
+        "user_message": { "type": "string", "minLength": 1 },
+        "intent": { "anyOf": [{ "$ref": "#/$defs/semanticIntent" }, { "type": "null" }] },
+        "schema_context": { "type": ["object", "null"] }
+      }
+    },
+    "conversationQueryState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "application": { "type": ["string", "null"] },
+        "data_source": { "type": ["string", "null"] },
+        "metrics": { "type": "array", "items": { "type": "string" } },
+        "dimensions": { "type": "array", "items": { "type": "string" } },
+        "filters": { "type": "array", "items": { "$ref": "#/$defs/semanticFilter" } },
+        "time_range": { "type": ["string", "null"] },
+        "sort": { "type": "array", "items": { "type": "object" } },
+        "limit": { "type": ["integer", "null"], "minimum": 1 },
+        "previous_query": { "anyOf": [{ "$ref": "#/$defs/semanticIntent" }, { "type": "null" }] },
+        "previous_result": { "anyOf": [{ "$ref": "analytics-result.schema.json" }, { "type": "null" }] },
+        "dashboard_state": { "anyOf": [{ "$ref": "dashboard-spec.schema.json" }, { "type": "null" }] }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["state_version", "conversation_id"],
+  "properties": {
+    "state_version": { "type": "integer", "minimum": 1 },
+    "conversation_id": { "type": "string", "minLength": 1 },
+    "selected_server_id": { "type": ["string", "null"] },
+    "selected_application_id": { "type": ["string", "null"] },
+    "query_state": { "$ref": "#/$defs/conversationQueryState" },
+    "turns": { "type": "array", "items": { "$ref": "#/$defs/conversationTurn" } },
+    "pending_clarification": { "type": ["string", "null"] }
+  }
+}

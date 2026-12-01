@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dashboard-spec.schema.json",
+  "title": "Declarative generic dashboard specification",
+  "type": "object",
+  "required": ["spec_version", "title", "purpose", "grid_columns", "widgets"],
+  "properties": {
+    "spec_version": { "const": "1.0" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "purpose": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "grid_columns": { "type": "integer", "minimum": 1, "maximum": 24 },
+    "widgets": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/widget" }
+    }
+  },
+  "$defs": {
+    "semanticMetadata": {
+      "type": "object",
+      "required": ["units"],
+      "properties": {
+        "title": { "type": ["string", "null"], "maxLength": 160 },
+        "description": { "type": ["string", "null"], "maxLength": 1000 },
+        "units": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "position": {
+      "type": "object",
+      "required": ["row", "column", "column_span"],
+      "properties": {
+        "row": { "type": "integer", "minimum": 0 },
+        "column": { "type": "integer", "minimum": 0 },
+        "column_span": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "widget": {
+      "type": "object",
+      "required": [
+        "widget_id", "artifact_id", "title", "position", "field_ids",
+        "visualization", "semantic_metadata"
+      ],
+      "properties": {
+        "widget_id": { "type": "string", "minLength": 1 },
+        "artifact_id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "position": { "$ref": "#/$defs/position" },
+        "field_ids": { "type": "array", "items": { "type": "string" } },
+        "visualization": { "$ref": "visualization-spec.schema.json" },
+        "semantic_metadata": { "$ref": "#/$defs/semanticMetadata" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "root-cause-analysis.schema.json",
+  "title": "Evidence-based root-cause analysis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["observed_data", "derived_analysis", "interpretation", "recommendation", "interpretation_type", "causation_established"],
+  "properties": {
+    "observed_data": { "$ref": "#/$defs/observedData" },
+    "derived_analysis": { "$ref": "#/$defs/derivedAnalysis" },
+    "interpretation": { "type": "string" },
+    "recommendation": { "type": "string" },
+    "interpretation_type": { "const": "association_based" },
+    "causation_established": { "const": false }
+  },
+  "$defs": {
+    "observedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "aggregation", "baseline_label", "baseline_value", "current_label", "current_value", "absolute_change", "relative_change", "direction"],
+      "properties": {
+        "metric": { "type": "string" },
+        "aggregation": { "type": "string" },
+        "baseline_label": { "type": "string" },
+        "baseline_value": { "type": "number" },
+        "current_label": { "type": "string" },
+        "current_value": { "type": "number" },
+        "absolute_change": { "type": "number" },
+        "relative_change": { "type": ["number", "null"] },
+        "direction": { "enum": ["increase", "decrease", "unchanged"] }
+      }
+    },
+    "categoryEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "baseline_value", "current_value", "change", "baseline_count", "current_count", "baseline_share", "current_share", "composition_contribution", "within_group_contribution"],
+      "properties": {
+        "category": { "type": "string" },
+        "baseline_value": { "type": "number" },
+        "current_value": { "type": "number" },
+        "change": { "type": "number" },
+        "baseline_count": { "type": "number", "minimum": 0 },
+        "current_count": { "type": "number", "minimum": 0 },
+        "baseline_share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "current_share": { "type": "number", "minimum": 0, "maximum": 1 },
+        "composition_contribution": { "type": "number" },
+        "within_group_contribution": { "type": "number" }
+      }
+    },
+    "factor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimension", "evidence_entity", "evidence_field", "rank", "evidence_score", "categories", "evidence_statement"],
+      "properties": {
+        "dimension": { "type": "string" },
+        "evidence_entity": { "type": "string" },
+        "evidence_field": { "type": "string" },
+        "rank": { "type": "integer", "minimum": 1 },
+        "evidence_score": { "type": "number", "minimum": 0 },
+        "categories": { "type": "array", "items": { "$ref": "#/$defs/categoryEvidence" } },
+        "evidence_statement": { "type": "string" }
+      }
+    },
+    "derivedAnalysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "candidates_examined", "evidence_queries", "factors", "candidates_without_usable_evidence", "limitations"],
+      "properties": {
+        "method": { "type": "string" },
+        "candidates_examined": { "type": "integer", "minimum": 0 },
+        "evidence_queries": { "type": "integer", "minimum": 0 },
+        "factors": { "type": "array", "items": { "$ref": "#/$defs/factor" } },
+        "candidates_without_usable_evidence": { "type": "array", "items": { "type": "string" } },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

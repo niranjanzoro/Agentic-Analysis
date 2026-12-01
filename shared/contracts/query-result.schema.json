@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "query-result.schema.json",
+  "title": "Source-neutral query result",
+  "type": "object",
+  "required": ["columns", "rows", "metadata", "execution_time_ms"],
+  "properties": {
+    "columns": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          { "type": "string" },
+          { "type": "object", "additionalProperties": true }
+        ]
+      }
+    },
+    "rows": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "metadata": { "type": "object", "additionalProperties": true },
+    "execution_time_ms": { "type": "number", "minimum": 0 }
+  },
+  "additionalProperties": false
+}

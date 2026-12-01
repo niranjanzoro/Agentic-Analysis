@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "root-cause-request.schema.json",
+  "title": "Semantic root-cause comparison request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["metric", "baseline", "current"],
+  "properties": {
+    "metric": { "type": "string", "minLength": 1 },
+    "aggregation": { "enum": ["count", "sum", "avg", "min", "max"], "default": "avg" },
+    "baseline": { "$ref": "#/$defs/cohort" },
+    "current": { "$ref": "#/$defs/cohort" },
+    "max_candidates": { "type": "integer", "minimum": 1, "maximum": 50, "default": 12 }
+  },
+  "$defs": {
+    "filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attribute", "operator", "value"],
+      "properties": {
+        "attribute": { "type": "string", "minLength": 1 },
+        "operator": { "type": "string", "minLength": 1 },
+        "value": {}
+      }
+    },
+    "cohort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
+        "time_range": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

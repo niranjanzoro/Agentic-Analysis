@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "query-plan.schema.json",
+  "title": "Source-neutral semantic query plan",
+  "$defs": {
+    "fieldReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity_id", "field_id"],
+      "properties": {
+        "entity_id": { "type": "string", "minLength": 1 },
+        "field_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "operator"],
+      "properties": {
+        "field": { "$ref": "#/$defs/fieldReference" },
+        "operator": { "enum": ["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_null", "is_not_null"] },
+        "value": {}
+      }
+    },
+    "relationship": {
+      "type": "object",
+      "description": "An exact relationship object copied from runtime MCP metadata.",
+      "additionalProperties": true
+    },
+    "semanticQueryPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server_id", "application_id", "base_entity_id", "dimensions", "filters", "relationships"],
+      "properties": {
+        "server_id": { "type": "string", "minLength": 1 },
+        "application_id": { "type": "string", "minLength": 1 },
+        "base_entity_id": { "type": "string", "minLength": 1 },
+        "metric": { "anyOf": [{ "$ref": "#/$defs/fieldReference" }, { "type": "null" }] },
+        "metric_label": { "type": ["string", "null"] },
+        "dimensions": { "type": "array", "items": { "$ref": "#/$defs/fieldReference" } },
+        "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
+        "aggregation": { "enum": ["count", "sum", "avg", "min", "max", null] },
+        "relationships": { "type": "array", "items": { "$ref": "#/$defs/relationship" } }
+      }
+    },
+    "generatedQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan", "dialect", "statement", "parameters", "limit"],
+      "properties": {
+        "plan": { "$ref": "#/$defs/semanticQueryPlan" },
+        "dialect": { "type": "string", "minLength": 1 },
+        "statement": { "type": "string", "minLength": 1 },
+        "parameters": { "type": "object" },
+        "limit": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "validatedQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server_id", "application_id", "statement", "parameters", "limit", "validation_id"],
+      "properties": {
+        "server_id": { "type": "string", "minLength": 1 },
+        "application_id": { "type": "string", "minLength": 1 },
+        "statement": { "type": "string", "minLength": 1 },
+        "parameters": { "type": "object" },
+        "limit": { "type": "integer", "minimum": 1 },
+        "validation_id": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "$ref": "#/$defs/semanticQueryPlan"
+}

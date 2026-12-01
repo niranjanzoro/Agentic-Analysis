@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "security.schema.json",
+  "title": "Generic identity and policy contracts",
+  "$defs": {
+    "permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permission_id"],
+      "properties": { "permission_id": { "type": "string", "minLength": 1 } }
+    },
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role_id", "permissions"],
+      "properties": {
+        "role_id": { "type": "string", "minLength": 1 },
+        "permissions": { "type": "array", "items": { "$ref": "#/$defs/permission" } }
+      }
+    },
+    "user": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_id", "roles", "permissions", "attributes"],
+      "properties": {
+        "user_id": { "type": "string", "minLength": 1 },
+        "roles": { "type": "array", "items": { "$ref": "#/$defs/role" } },
+        "permissions": { "type": "array", "items": { "$ref": "#/$defs/permission" } },
+        "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id"],
+      "properties": { "action_id": { "type": "string", "minLength": 1 } }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resource_type", "resource_id", "server_id", "application_id", "attributes"],
+      "properties": {
+        "resource_type": { "type": "string", "minLength": 1 },
+        "resource_id": { "type": "string", "minLength": 1 },
+        "server_id": { "type": ["string", "null"] },
+        "application_id": { "type": ["string", "null"] },
+        "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy_id", "effect", "subjects", "actions", "resource"],
+      "properties": {
+        "policy_id": { "type": "string", "minLength": 1 },
+        "effect": { "enum": ["allow", "deny"] },
+        "subjects": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "user_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "role_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "permission_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "all_authenticated": { "const": true }
+          },
+          "anyOf": [
+            { "required": ["user_ids"] },
+            { "required": ["role_ids"] },
+            { "required": ["permission_ids"] },
+            { "required": ["all_authenticated"] }
+          ]
+        },
+        "actions": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "resource": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "resource_type": { "type": "string", "default": "*" },
+            "resource_id": { "type": "string", "default": "*" },
+            "server_id": { "type": "string", "default": "*" },
+            "application_id": { "type": "string", "default": "*" },
+            "attributes": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/user" },
+    { "$ref": "#/$defs/role" },
+    { "$ref": "#/$defs/permission" },
+    { "$ref": "#/$defs/action" },
+    { "$ref": "#/$defs/resource" },
+    { "$ref": "#/$defs/policy" }
+  ]
+}

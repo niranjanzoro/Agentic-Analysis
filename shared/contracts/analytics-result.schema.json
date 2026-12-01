@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "analytics-result.schema.json",
+  "title": "Analytics result with automatic visualization selection",
+  "type": "object",
+  "required": ["result", "visualization"],
+  "properties": {
+    "result": { "$ref": "query-result.schema.json" },
+    "visualization": { "$ref": "visualization-spec.schema.json" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "analytics-request.schema.json",
+  "title": "AnalyticsRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["requestId"],
+  "properties": {
+    "requestId": { "type": "string", "minLength": 1 },
+    "sessionId": { "type": "string" },
+    "text": { "type": "string" },
+    "audioReference": { "type": "string" },
+    "locale": { "type": "string" },
+    "responseModalities": { "type": "array", "items": { "type": "string" } }
+  },
+  "anyOf": [{ "required": ["text"] }, { "required": ["audioReference"] }]
+}

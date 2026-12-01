@@ -1,0 +1,77 @@
+{
+  "fixture_version": "1.0",
+  "cases": [
+    {
+      "case_id": "aggregation-planetary",
+      "domain": "planetary_telemetry",
+      "category": "aggregation",
+      "request": "What is the mean radiation level?",
+      "schema": {"entities": [{"id": "orbital_readings", "fields": [{"id": "radiation_flux", "data_type": "decimal", "semantic_type": "measure"}, {"id": "captured_at", "data_type": "timestamp", "semantic_type": "temporal"}]}]},
+      "expected": {"intent": {"metric": "radiation flux", "aggregation": "avg", "dimensions": []}, "sql": "SELECT AVG(radiation_flux) AS radiation_flux FROM orbital_readings", "authorization_denied": false}
+    },
+    {
+      "case_id": "filtering-linguistics",
+      "domain": "linguistic_corpus",
+      "category": "filtering",
+      "request": "Find utterances with confidence above 0.8.",
+      "schema": {"entities": [{"id": "utterances", "fields": [{"id": "confidence", "data_type": "float", "semantic_type": "measure"}, {"id": "language_code", "data_type": "varchar", "semantic_type": "nominal"}]}]},
+      "expected": {"intent": {"metric": null, "aggregation": null, "dimensions": []}, "schema_retrieval": {"entities": ["utterances"], "fields": ["confidence"]}, "sql": "SELECT confidence, language_code FROM utterances WHERE confidence > 0.8"}
+    },
+    {
+      "case_id": "grouping-fungi",
+      "domain": "mycology_observations",
+      "category": "grouping",
+      "request": "Compare average spore counts by substrate.",
+      "schema": {"entities": [{"id": "spore_counts", "fields": [{"id": "count_value", "data_type": "integer", "semantic_type": "measure"}, {"id": "substrate_class", "data_type": "text", "semantic_type": "nominal"}]}]},
+      "expected": {"intent": {"metric": "count value", "aggregation": "avg", "dimensions": ["substrate class"]}, "visualization": {"task": "comparison", "mark": "bar"}}
+    },
+    {
+      "case_id": "ranking-transit",
+      "domain": "transit_observations",
+      "category": "ranking",
+      "request": "Rank stations by median platform wait.",
+      "schema": {"entities": [{"id": "platform_samples", "fields": [{"id": "wait_seconds", "data_type": "decimal", "semantic_type": "measure"}, {"id": "station_code", "data_type": "varchar", "semantic_type": "nominal"}]}]},
+      "expected": {"intent": {"metric": "wait seconds", "aggregation": "median", "dimensions": ["station code"]}, "schema_retrieval": {"entities": ["platform_samples"], "fields": ["wait_seconds", "station_code"]}}
+    },
+    {
+      "case_id": "temporal-glacier",
+      "domain": "glacier_acoustics",
+      "category": "temporal_analysis",
+      "request": "Show acoustic amplitude over observation time.",
+      "schema": {"entities": [{"id": "acoustic_events", "fields": [{"id": "amplitude_db", "data_type": "float", "semantic_type": "measure"}, {"id": "observed_at", "data_type": "timestamp", "semantic_type": "temporal"}]}]},
+      "expected": {"visualization": {"task": "trend", "mark": "line"}, "sql": "SELECT observed_at, AVG(amplitude_db) AS amplitude_db FROM acoustic_events GROUP BY observed_at"}
+    },
+    {
+      "case_id": "multi-table-reef",
+      "domain": "reef_ecology",
+      "category": "multi_table_reasoning",
+      "request": "Compare coral cover by survey site.",
+      "schema": {"entities": [{"id": "cover_samples", "fields": [{"id": "cover_ratio", "data_type": "decimal", "semantic_type": "measure"}, {"id": "site_ref", "data_type": "integer"}]}, {"id": "survey_sites", "fields": [{"id": "site_ref", "data_type": "integer"}, {"id": "reef_zone", "data_type": "text", "semantic_type": "nominal"}]}], "relationships": [{"from": "cover_samples.site_ref", "to": "survey_sites.site_ref"}]},
+      "expected": {"schema_retrieval": {"entities": ["cover_samples", "survey_sites"], "fields": ["cover_ratio", "reef_zone"]}, "sql": "SELECT survey_sites.reef_zone, AVG(cover_samples.cover_ratio) AS cover_ratio FROM cover_samples JOIN survey_sites ON cover_samples.site_ref = survey_sites.site_ref GROUP BY survey_sites.reef_zone"}
+    },
+    {
+      "case_id": "conversation-botany",
+      "domain": "botanical_growth",
+      "category": "conversation",
+      "request": "Break it down by light exposure.",
+      "schema": {"entities": [{"id": "growth_trials", "fields": [{"id": "stem_length_mm", "data_type": "float", "semantic_type": "measure"}, {"id": "light_condition", "data_type": "text", "semantic_type": "nominal"}]}]},
+      "expected": {"conversation": {"metrics": ["stem length"], "dimensions": ["light condition"], "filters": [], "time_range": null}}
+    },
+    {
+      "case_id": "visualization-crystallography",
+      "domain": "crystal_growth",
+      "category": "visualization",
+      "request": "Plot crystal width by cooling rate.",
+      "schema": {"entities": [{"id": "crystal_runs", "fields": [{"id": "width_um", "data_type": "decimal", "semantic_type": "measure"}, {"id": "cooling_rate", "data_type": "decimal", "semantic_type": "quantitative"}]}]},
+      "expected": {"visualization": {"task": "relationship", "mark": "scatter"}}
+    },
+    {
+      "case_id": "root-cause-migration",
+      "domain": "bird_migration",
+      "category": "root_cause_analysis",
+      "request": "Explain the change in migration duration between cohorts.",
+      "schema": {"entities": [{"id": "migration_tracks", "fields": [{"id": "duration_hours", "data_type": "float", "semantic_type": "measure"}, {"id": "wind_band", "data_type": "text", "semantic_type": "nominal"}, {"id": "route_group", "data_type": "text", "semantic_type": "nominal"}]}]},
+      "expected": {"root_cause_evidence": ["wind_band"], "authorization_denied": true}
+    }
+  ]
+}
