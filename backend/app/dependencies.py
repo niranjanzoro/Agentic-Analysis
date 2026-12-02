@@ -23,6 +23,7 @@ from app.security import (
 )
 from app.security_limits import TenantConcurrencyLimiter, TenantRateLimiter
 from app.services.health import HealthService
+from app.services.local_accounts import get_server_boot_id, verify_session_token
 from app.services.mcp_data import MCPDataService
 from app.services.voice import UserRequestService
 
@@ -88,6 +89,63 @@ def get_user_request_service(
     return service
 
 
+def get_optional_local_auth_secret(settings: Settings) -> str | None:
+    secret = (
+        settings.local_auth_secret
+        or settings.mcp_context_signing_key
+        or settings.mcp_service_token
+    ).strip()
+    if len(secret) < 32:
+        return None
+    return secret
+
+
+def get_local_auth_secret(settings: Settings) -> str:
+    secret = get_optional_local_auth_secret(settings)
+    if secret is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "local_auth_configuration_error",
+                "message": "Local session signing secret is missing or too short (minimum 32 characters).",
+            },
+        )
+    return secret
+
+
+async def get_identity_service(request: Request, settings: Settings) -> IdentityService:
+    identity_service = getattr(request.app.state, "identity_service", None)
+    if identity_service is not None:
+        return cast(IdentityService, identity_service)
+    try:
+        provider = getattr(request.app.state, "authentication_provider", None)
+        if provider is None:
+            provider = load_authentication_provider(settings.authentication_provider)
+        secret_provider = getattr(request.app.state, "secret_provider", None)
+        if secret_provider is None:
+            secret_provider = load_secret_provider(settings.secret_provider)
+        options = resolve_secret_references(settings.authentication_options, secret_provider)
+        options["environment"] = settings.app_env
+        if settings.oidc_provider_url and "issuer_url" not in options:
+            options["issuer_url"] = settings.oidc_provider_url
+        if settings.oidc_client_id and "client_id" not in options:
+            options["client_id"] = settings.oidc_client_id
+        if settings.oidc_audience and "audience" not in options:
+            options["audience"] = settings.oidc_audience
+        if settings.oidc_jwks_url and "jwks_url" not in options:
+            options["jwks_url"] = settings.oidc_jwks_url
+        if settings.oidc_tenant_claim and "tenant_claim" not in options:
+            options["tenant_claim"] = settings.oidc_tenant_claim
+        identity_service = IdentityService(provider, options)
+        request.app.state.identity_service = identity_service
+        return identity_service
+    except (TypeError, ValueError, ValidationError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "authentication_configuration_error", "message": str(error)},
+        ) from error
+
+
 async def get_current_user(request: Request, settings: Settings = Depends(get_settings)) -> User:
     authorization = request.headers.get("authorization", "")
     scheme, separator, credential = authorization.partition(" ")
@@ -100,46 +158,27 @@ async def get_current_user(request: Request, settings: Settings = Depends(get_se
                 "message": "A bearer credential is required.",
             },
         )
-    identity_service = getattr(request.app.state, "identity_service", None)
-    if identity_service is None:
+    token = credential.strip()
+    local_secret = get_optional_local_auth_secret(settings)
+    user = (
+        verify_session_token(token, secret=local_secret, expected_boot_id=get_server_boot_id())
+        if local_secret
+        else None
+    )
+    if user is None:
+        identity_service = await get_identity_service(request, settings)
         try:
-            provider = getattr(request.app.state, "authentication_provider", None)
-            if provider is None:
-                provider = load_authentication_provider(settings.authentication_provider)
-            secret_provider = getattr(request.app.state, "secret_provider", None)
-            if secret_provider is None:
-                secret_provider = load_secret_provider(settings.secret_provider)
-            options = resolve_secret_references(settings.authentication_options, secret_provider)
-            options["environment"] = settings.app_env
-            if settings.oidc_provider_url and "issuer_url" not in options:
-                options["issuer_url"] = settings.oidc_provider_url
-            if settings.oidc_client_id and "client_id" not in options:
-                options["client_id"] = settings.oidc_client_id
-            if settings.oidc_audience and "audience" not in options:
-                options["audience"] = settings.oidc_audience
-            if settings.oidc_jwks_url and "jwks_url" not in options:
-                options["jwks_url"] = settings.oidc_jwks_url
-            if settings.oidc_tenant_claim and "tenant_claim" not in options:
-                options["tenant_claim"] = settings.oidc_tenant_claim
-            identity_service = IdentityService(provider, options)
-            request.app.state.identity_service = identity_service
-        except (TypeError, ValueError, ValidationError) as error:
+            user = await identity_service.authenticate(token)
+        except AuthenticationError as error:
+            status = 401 if not isinstance(error, AuthenticationUnavailable) else 503
             raise HTTPException(
-                status_code=503,
-                detail={"code": "authentication_configuration_error", "message": str(error)},
+                status_code=status,
+                headers={"WWW-Authenticate": "Bearer"} if status == 401 else None,
+                detail={
+                    "code": "invalid_credential" if status == 401 else "identity_provider_unavailable",
+                    "message": str(error),
+                },
             ) from error
-    try:
-        user = await identity_service.authenticate(credential.strip())
-    except AuthenticationError as error:
-        status = 401 if not isinstance(error, AuthenticationUnavailable) else 503
-        raise HTTPException(
-            status_code=status,
-            headers={"WWW-Authenticate": "Bearer"} if status == 401 else None,
-            detail={
-                "code": "invalid_credential" if status == 401 else "identity_provider_unavailable",
-                "message": str(error),
-            },
-        ) from error
     limiter = getattr(request.app.state, "rate_limiter", None)
     if not isinstance(limiter, TenantRateLimiter):
         limiter = TenantRateLimiter(

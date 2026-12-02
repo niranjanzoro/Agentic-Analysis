@@ -317,3 +317,27 @@ def test_tool_discovery_filters_to_authorized_tools_only() -> None:
     assert "discover_schema" in tool_names
     assert "execute_query" not in tool_names
     assert "list_applications" not in tool_names
+
+
+def test_jti_replay_cache_fails_closed_at_capacity_without_evicting_unexpired() -> None:
+    import time
+    from server import JtiReplayCache
+
+    cache = JtiReplayCache(max_entries=2)
+    future = time.time() + 120
+    assert cache.check_and_record("jti-1", future) is True
+    assert cache.check_and_record("jti-2", future) is True
+    # Cache is full of unexpired JTIs: must fail closed and NOT evict jti-1
+    assert cache.check_and_record("jti-3", future) is False
+    assert cache.check_and_record("jti-1", future) is False
+
+
+def test_multi_worker_env_rejected_with_in_memory_replay_cache(monkeypatch) -> None:
+    from server import validate_server_auth_settings
+
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    try:
+        validate_server_auth_settings(_auth_settings())
+        raise AssertionError("Expected ValueError for multi-worker mode")
+    except ValueError as err:
+        assert "WEB_CONCURRENCY=2" in str(err)

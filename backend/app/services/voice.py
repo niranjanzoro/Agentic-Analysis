@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.contracts.query import TextRequest
 from app.providers.interfaces import SpeechToTextProvider, TextToSpeechProvider
+from app.providers.language_model import LanguageModelUnavailable
 from app.providers.speech import SpeechProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,11 @@ class UserRequestService:
             ) from error
         except VoiceServiceError:
             raise
+        except LanguageModelUnavailable as error:
+            raise VoiceServiceError(
+                "language_model_unavailable",
+                "A language-model provider is not configured or unavailable.",
+            ) from error
         except Exception as error:
             logger.exception("Typed analytics request failed")
             raise VoiceServiceError(

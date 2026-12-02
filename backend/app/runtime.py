@@ -23,6 +23,8 @@ from app.providers.sqlalchemy_persistence import SQLAlchemyPersistenceProvider
 def load_persistence_provider(settings: Settings) -> PersistenceProvider:
     configured = settings.persistence_provider.strip()
     if configured in {"memory", "app.providers.memory:InMemoryPersistenceProvider"}:
+        if settings.app_env.strip().casefold() == "production":
+            raise ValueError("InMemoryPersistenceProvider is not allowed in production.")
         return InMemoryPersistenceProvider()
     if configured in {"sqlalchemy", "app.providers.sqlalchemy_persistence:SQLAlchemyPersistenceProvider"}:
         dsn = settings.persistence_dsn or "sqlite:///./analytics_state.db"
@@ -70,6 +72,19 @@ def build_analytics_request_orchestrator(settings: Settings) -> AnalyticsRequest
         server_id: str, principal: Mapping[str, Any] | None = None
     ) -> MCPDataCatalog:
         token = settings.mcp_service_tokens.get(server_id, settings.mcp_service_token)
+        effective_principal = principal
+        if principal is not None:
+            granted = authorization.granted_mcp_actions_sync(principal, server_id=server_id)
+            if granted:
+                merged = dict(principal)
+                existing = [
+                    p.get("permission_id") if isinstance(p, Mapping) else str(p)
+                    for p in (merged.get("permissions") or [])
+                ]
+                merged["permissions"] = [
+                    {"permission_id": p} for p in sorted({*existing, *granted} - {""})
+                ]
+                effective_principal = merged
         return build_catalog(
             server_id,
             settings.mcp_server_urls,
@@ -80,7 +95,7 @@ def build_analytics_request_orchestrator(settings: Settings) -> AnalyticsRequest
             context_key_id=settings.mcp_context_signing_key_id,
             context_issuer=settings.mcp_context_issuer,
             context_ttl_seconds=settings.mcp_context_ttl_seconds,
-            principal=principal,
+            principal=effective_principal,
             require_auth=settings.mcp_require_auth,
         )
     persistence = load_persistence_provider(settings)

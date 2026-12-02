@@ -1,11 +1,19 @@
 from functools import lru_cache
+from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+for _candidate in (Path(".env"), Path("../.env")):
+    if _candidate.is_file():
+        load_dotenv(_candidate, override=False)
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"), env_file_encoding="utf-8", extra="ignore"
+    )
 
     app_name: str = "Enterprise Analytics Platform"
     app_env: str = "development"
@@ -24,6 +32,7 @@ class Settings(BaseSettings):
     mcp_context_signing_key_id: str = "default"
     mcp_context_issuer: str = "analytics-backend"
     mcp_context_ttl_seconds: int = Field(default=60, ge=5, le=300)
+    local_auth_secret: str = ""
     query_execution_timeout_seconds: float = 30
     query_max_rows: int = 100
     conversation_max_turns: int = Field(default=30, ge=1, le=500)
@@ -38,8 +47,8 @@ class Settings(BaseSettings):
     max_concurrent_requests_per_tenant: int = Field(default=10, ge=1)
     sensitive_field_patterns_json: str = "[]"
     sensitive_mask_value: str = "[REDACTED]"
-    persistence_provider: str = "app.providers.memory:InMemoryPersistenceProvider"
-    persistence_dsn: str = ""
+    persistence_provider: str = "app.providers.sqlalchemy_persistence:SQLAlchemyPersistenceProvider"
+    persistence_dsn: str = "sqlite:///./analytics_state.db"
     language_model_provider: str = "disabled"
     language_model_options_json: str = "{}"
     speech_to_text_provider: str = "disabled"

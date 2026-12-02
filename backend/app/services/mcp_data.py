@@ -4,11 +4,37 @@ from typing import Any
 from app.adapters.mcp_client import MCPDataCatalog, build_catalog
 from app.agents.sql_validation import SQLValidationError, validate_read_only_sql_ast
 from app.config import Settings
+from app.contracts.security import Policy
+from app.security import PolicyAuthorizationService
 
 
 class MCPDataService:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        authorization: PolicyAuthorizationService | None = None,
+    ) -> None:
         self._settings = settings
+        self._authorization = authorization or PolicyAuthorizationService(
+            [Policy.model_validate(item) for item in settings.authorization_policies]
+        )
+
+    async def _effective_principal(
+        self, server_id: str, principal: Mapping[str, Any] | None
+    ) -> Mapping[str, Any] | None:
+        if principal is None:
+            return None
+        granted = await self._authorization.granted_mcp_actions(principal, server_id=server_id)
+        if not granted:
+            return principal
+        merged = dict(principal)
+        existing = [
+            p.get("permission_id") if isinstance(p, Mapping) else str(p)
+            for p in (merged.get("permissions") or [])
+        ]
+        all_perms = sorted({*existing, *granted} - {""})
+        merged["permissions"] = [{"permission_id": p} for p in all_perms]
+        return merged
 
     def _catalog(
         self, server_id: str, principal: Mapping[str, Any] | None = None
@@ -40,7 +66,8 @@ class MCPDataService:
     async def applications(
         self, server_id: str, *, principal: Mapping[str, Any] | None = None
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).applications()
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).applications()
 
     async def capabilities(
         self,
@@ -49,7 +76,8 @@ class MCPDataService:
         *,
         principal: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).capabilities(application_id)
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).capabilities(application_id)
 
     async def schema(
         self,
@@ -58,7 +86,8 @@ class MCPDataService:
         *,
         principal: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).schema(application_id)
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).schema(application_id)
 
     async def table(
         self,
@@ -68,7 +97,8 @@ class MCPDataService:
         *,
         principal: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).table(application_id, table_id)
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).table(application_id, table_id)
 
     async def columns(
         self,
@@ -78,7 +108,8 @@ class MCPDataService:
         *,
         principal: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).columns(application_id, table_id)
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).columns(application_id, table_id)
 
     async def relationships(
         self,
@@ -88,7 +119,8 @@ class MCPDataService:
         *,
         principal: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
-        return await self._catalog(server_id, principal=principal).relationships(
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).relationships(
             application_id, table_id
         )
 
@@ -110,7 +142,8 @@ class MCPDataService:
 
             raise MCPAccessError("read_only_violation", str(error)) from error
         bounded = min(limit or self._settings.query_max_rows, self._settings.query_max_rows)
-        return await self._catalog(server_id, principal=principal).query(
+        eff = await self._effective_principal(server_id, principal)
+        return await self._catalog(server_id, principal=eff).query(
             application_id, statement, parameters, bounded
         )
 

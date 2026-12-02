@@ -37,6 +37,64 @@ class TenantRateLimiter:
         bucket.append(now)
 
 
+class LoginRateLimiter:
+    """Bounded sliding-window brute-force limiter for login and registration endpoints."""
+
+    def __init__(
+        self,
+        *,
+        max_attempts: int = 5,
+        window_seconds: int = 900,
+        max_tracked_keys: int = 10_000,
+    ) -> None:
+        self._max_attempts = max(1, max_attempts)
+        self._window_seconds = max(1, window_seconds)
+        self._max_tracked_keys = max(100, max_tracked_keys)
+        self._failures: dict[str, deque[float]] = {}
+
+    def _prune(self, key: str, now: float) -> deque[float]:
+        cutoff = now - self._window_seconds
+        bucket = self._failures.get(key)
+        if bucket is None:
+            return deque()
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
+        return bucket
+
+    def check(self, client_ip: str, username: str) -> None:
+        now = time.monotonic()
+        for key, limit in (
+            (f"acct:{client_ip}:{username}", self._max_attempts),
+            (f"ip:{client_ip}", self._max_attempts * 3),
+        ):
+            bucket = self._prune(key, now)
+            if len(bucket) >= limit:
+                retry_after = max(1, int(self._window_seconds - (now - bucket[0])))
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    detail={
+                        "code": "too_many_login_attempts",
+                        "message": "Too many failed authentication attempts. Please try again later.",
+                    },
+                )
+
+    def record_failure(self, client_ip: str, username: str) -> None:
+        now = time.monotonic()
+        for key in (f"acct:{client_ip}:{username}", f"ip:{client_ip}"):
+            if key not in self._failures and len(self._failures) >= self._max_tracked_keys:
+                oldest_key = next(iter(self._failures))
+                self._failures.pop(oldest_key, None)
+            bucket = self._prune(key, now)
+            bucket.append(now)
+            self._failures[key] = bucket
+
+    def record_success(self, client_ip: str, username: str) -> None:
+        self._failures.pop(f"acct:{client_ip}:{username}", None)
+
+
 class TenantConcurrencyLimiter:
     """Tracks active in-flight requests per tenant to prevent resource exhaustion."""
 

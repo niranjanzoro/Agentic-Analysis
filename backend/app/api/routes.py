@@ -2,6 +2,7 @@ from collections.abc import Awaitable, Mapping
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 
 from app.adapters.mcp_client import MCPAccessError
 from app.agents.sql_validation import (
@@ -9,6 +10,7 @@ from app.agents.sql_validation import (
     _inject_row_filters,
     validate_read_only_sql_ast,
 )
+from app.config import Settings, get_settings
 from app.contracts.health import HealthResponse
 from app.contracts.query import ReadQueryRequest, SpeechSynthesisRequest, TextRequest
 from app.contracts.security import Resource, User
@@ -17,11 +19,21 @@ from app.dependencies import (
     get_authorization_service,
     get_current_user,
     get_health_service,
+    get_identity_service,
+    get_local_auth_secret,
     get_mcp_data_service,
     get_user_request_service,
 )
-from app.security import PolicyAuthorizationService
+from app.runtime import load_persistence_provider
+from app.security import AuthenticationError, PolicyAuthorizationService
+from app.security_limits import LoginRateLimiter
 from app.services.health import HealthService
+from app.services.local_accounts import (
+    get_server_boot_id,
+    hash_password,
+    mint_session_token,
+    verify_password,
+)
 from app.services.mcp_data import MCPDataService
 from app.services.sensitive_data import redact_rows
 from app.services.voice import UserRequestResponse, UserRequestService, VoiceServiceError
@@ -45,6 +57,145 @@ def readiness(
     if not ready:
         response.status_code = 503
     return payload
+
+
+class RegisterAccountRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=6, max_length=128)
+    enterprise_token: str = Field(min_length=1)
+
+
+class LoginAccountRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+def _accounts_persistence(request: Request, settings: Settings) -> Any:
+    handler = getattr(request.app.state, "text_request_handler", None)
+    provider = getattr(handler, "_persistence_provider", None) if handler is not None else None
+    if provider is not None:
+        return provider
+    cached = getattr(request.app.state, "_accounts_persistence", None)
+    if cached is None:
+        cached = load_persistence_provider(settings)
+        request.app.state._accounts_persistence = cached
+    return cached
+
+
+def _login_limiter(request: Request) -> LoginRateLimiter:
+    limiter = getattr(request.app.state, "_login_rate_limiter", None)
+    if not isinstance(limiter, LoginRateLimiter):
+        limiter = LoginRateLimiter()
+        request.app.state._login_rate_limiter = limiter
+    return limiter
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
+@router.get("/auth/boot", tags=["auth"])
+def auth_boot() -> Mapping[str, str]:
+    return {"boot_id": get_server_boot_id()}
+
+
+@router.post("/auth/register", tags=["auth"])
+async def register_account(
+    payload: RegisterAccountRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> Mapping[str, Any]:
+    signing_secret = get_local_auth_secret(settings)
+    username = payload.username.strip().lower()
+    client_ip = _client_ip(request)
+    limiter = _login_limiter(request)
+    limiter.check(client_ip, username)
+    identity_service = await get_identity_service(request, settings)
+    try:
+        verified = await identity_service.authenticate(payload.enterprise_token.strip())
+    except AuthenticationError as error:
+        limiter.record_failure(client_ip, username)
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_enterprise_token", "message": "Invalid enterprise access token."},
+        ) from error
+    limiter.record_success(client_ip, username)
+    persistence = _accounts_persistence(request, settings)
+    existing = await persistence.load("local_accounts", username)
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "account_exists", "message": "An account with this username already exists."},
+        )
+    salt_hex, hash_hex = hash_password(payload.password)
+    account_user = User(
+        user_id=username,
+        tenant_id=verified.tenant_id,
+        roles=verified.roles,
+        permissions=verified.permissions,
+        attributes=verified.attributes,
+    )
+    await persistence.save(
+        "local_accounts",
+        username,
+        {
+            "username": username,
+            "salt": salt_hex,
+            "password_hash": hash_hex,
+            "user": account_user.model_dump(mode="json"),
+        },
+    )
+    boot_id = get_server_boot_id()
+    session_token = mint_session_token(
+        account_user,
+        secret=signing_secret,
+        boot_id=boot_id,
+    )
+    return {
+        "access_token": session_token,
+        "user_id": account_user.user_id,
+        "tenant_id": account_user.tenant_id,
+        "boot_id": boot_id,
+    }
+
+
+@router.post("/auth/login", tags=["auth"])
+async def login_account(
+    payload: LoginAccountRequest,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> Mapping[str, Any]:
+    signing_secret = get_local_auth_secret(settings)
+    username = payload.username.strip().lower()
+    client_ip = _client_ip(request)
+    limiter = _login_limiter(request)
+    limiter.check(client_ip, username)
+    persistence = _accounts_persistence(request, settings)
+    record = await persistence.load("local_accounts", username)
+    if not isinstance(record, Mapping) or not verify_password(
+        payload.password,
+        str(record.get("salt", "")),
+        str(record.get("password_hash", "")),
+    ):
+        limiter.record_failure(client_ip, username)
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_credentials", "message": "Invalid username or password."},
+        )
+    limiter.record_success(client_ip, username)
+    account_user = User.model_validate(record["user"])
+    boot_id = get_server_boot_id()
+    session_token = mint_session_token(
+        account_user,
+        secret=signing_secret,
+        boot_id=boot_id,
+    )
+    return {
+        "access_token": session_token,
+        "user_id": account_user.user_id,
+        "tenant_id": account_user.tenant_id,
+        "boot_id": boot_id,
+    }
 
 
 @data_router.get("/{server_id}/applications")
@@ -364,6 +515,7 @@ def _voice_http_error(error: VoiceServiceError) -> HTTPException:
         "request_timeout": 504,
         "speech_timeout": 504,
         "speech_unavailable": 503,
+        "language_model_unavailable": 503,
     }
     return HTTPException(
         status_code=statuses.get(error.code, 502),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import fnmatch
 import hmac
 import json
+import os
 import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -51,15 +52,15 @@ class JtiReplayCache:
     def check_and_record(self, jti: str, exp: float) -> bool:
         now = time.time()
         with self._lock:
+            if jti in self._entries and self._entries[jti] > now:
+                return False
             if len(self._entries) >= self._max_entries:
                 expired = [k for k, v in self._entries.items() if v <= now]
                 for k in expired:
                     del self._entries[k]
                 if len(self._entries) >= self._max_entries:
-                    oldest = min(self._entries, key=self._entries.get)  # type: ignore[arg-type]
-                    del self._entries[oldest]
-            if jti in self._entries and self._entries[jti] > now:
-                return False
+                    # Fail closed rather than evicting unexpired JTIs (prevents replay-by-eviction).
+                    return False
             self._entries[jti] = exp
             return True
 
@@ -75,7 +76,13 @@ def user_context_scope(token: str | None) -> Any:
 
 
 def validate_server_auth_settings(settings: ConnectorSettings) -> None:
-    """Fail closed if production attempts to disable auth or user context."""
+    """Fail closed if production attempts to disable auth or user context, or runs multi-worker."""
+    for worker_env in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+        raw_workers = os.environ.get(worker_env, "").strip()
+        if raw_workers.isdigit() and int(raw_workers) > 1:
+            raise ValueError(
+                f"{worker_env}={raw_workers} is unsupported with single-process JtiReplayCache; run with 1 worker."
+            )
     if settings.app_env.strip().casefold() == "production" and (
         not settings.mcp_require_auth or not settings.mcp_require_user_context
     ):

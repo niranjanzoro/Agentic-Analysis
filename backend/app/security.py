@@ -138,6 +138,53 @@ class PolicyAuthorizationService:
             reason=reason,
         )
 
+    def granted_mcp_actions_sync(
+        self,
+        principal: Mapping[str, Any],
+        *,
+        server_id: str,
+    ) -> list[str]:
+        """Synchronously return the subset of MCP actions permitted for this principal on server_id."""
+        try:
+            user = principal if isinstance(principal, User) else User.model_validate(principal)
+        except (ValidationError, TypeError, ValueError):
+            return []
+        candidate_actions = (
+            "data.discover_applications",
+            "data.read_metadata",
+            "data.execute_query",
+            "analytics.read_query",
+        )
+        resource = Resource(
+            resource_type="*",
+            resource_id="*",
+            tenant_id=user.tenant_id,
+            server_id=server_id,
+            application_id="*",
+        )
+        granted: list[str] = []
+        for action in candidate_actions:
+            matching = [
+                policy
+                for policy in self._policies
+                if _subject_matches(policy, user)
+                and _action_matches(policy, action)
+                and _resource_matches(policy, resource)
+            ]
+            denies = [p for p in matching if p.effect == "deny"]
+            allows = [p for p in matching if p.effect == "allow"]
+            if not denies and allows:
+                granted.append(action)
+        return granted
+
+    async def granted_mcp_actions(
+        self,
+        principal: Mapping[str, Any],
+        *,
+        server_id: str,
+    ) -> list[str]:
+        return self.granted_mcp_actions_sync(principal, server_id=server_id)
+
     def _record(
         self,
         user: User | None,

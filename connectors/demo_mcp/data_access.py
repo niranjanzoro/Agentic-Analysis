@@ -63,7 +63,9 @@ _ALLOWED_ANALYTICAL_FUNCTIONS: frozenset[str] = frozenset(
 
 
 class ConnectorSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env", "../../.env"), extra="ignore"
+    )
 
     mysql_host: str = "localhost"
     mysql_port: int = 3306

@@ -1,5 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  ApiError,
+  clearStoredSession,
+  fetchJsonWithTimeout,
+  loadStoredBootId,
+  loadStoredToken,
+  loadStoredUserName,
+  saveStoredSession,
+} from './apiClient';
 import { ApplicationPicker, normalizeApplications } from './ApplicationPicker';
+import { AuthPage } from './AuthPage';
 import type {
   AnalyticsResult,
   DashboardSpec,
@@ -7,6 +17,18 @@ import type {
   RegisteredCapability,
 } from './contracts';
 import { DashboardView } from './DashboardView';
+import {
+  asRecord,
+  collectArtifacts,
+  collectNarratives,
+  extractAnalytics,
+  formatClock,
+  humanize,
+  isNarrativeKey,
+  makeId,
+  normalizeCapabilities,
+  responseText,
+} from './payloadUtils';
 import { AnalyticsResultView } from './VisualizationView';
 import './dashboard.css';
 
@@ -22,13 +44,14 @@ interface ChatEntry {
   createdAt: string;
 }
 
-const configuredApi = import.meta.env.VITE_API_BASE_URL || '';
+const configuredApi = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 const configuredServers = import.meta.env.VITE_MCP_SERVER_IDS || '';
 
 export function App() {
   const [apiBase, setApiBase] = useState(configuredApi);
   const [serverIds, setServerIds] = useState(configuredServers);
-  const [token, setToken] = useState(() => sessionStorage.getItem('analytics-access-token') || '');
+  const [token, setToken] = useState(loadStoredToken);
+  const [userName, setUserName] = useState(loadStoredUserName);
   const [applications, setApplications] = useState<SourceApplication[]>([]);
   const [selected, setSelected] = useState<SourceApplication | null>(null);
   const [capabilities, setCapabilities] = useState<RegisteredCapability[]>([]);
@@ -41,57 +64,224 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardSpec | null>(null);
   const [results, setResults] = useState<Record<string, AnalyticsResult>>({});
   const [activeView, setActiveView] = useState<'conversation' | 'dashboard'>('conversation');
+  const discoveryAbortRef = useRef<AbortController | null>(null);
+  const discoverySeqRef = useRef(0);
 
   const endpoint = useMemo(() => apiBase.replace(/\/+$/, ''), [apiBase]);
   const applicationCount = applications.length;
   const latestAnalysis = [...messages].reverse().find((entry) => extractAnalytics(entry.payload));
 
-  useEffect(() => {
-    if (configuredServers.trim() && token) void discoverApplications();
-    // Initial auto-discovery uses environment configuration and the saved session credential.
-  }, []);
-
-  async function requestJson(path: string, init: RequestInit = {}): Promise<unknown> {
-    const response = await fetch(`${endpoint}${path}`, {
-      ...init,
-      headers: {
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...init.headers,
-      },
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(readError(body, response.status));
-    return body;
+  function resetSessionState(message = '') {
+    discoveryAbortRef.current?.abort();
+    clearStoredSession();
+    setToken('');
+    setUserName('');
+    setApplications([]);
+    setSelected(null);
+    setCapabilities([]);
+    setMessages([]);
+    setConversationId(makeId());
+    setDraft('');
+    setDashboard(null);
+    setResults({});
+    setActiveView('conversation');
+    setBusy(false);
+    setConnecting(false);
+    setError(message);
   }
 
-  async function discoverApplications() {
+  function handleUnauthorized(message = 'Session expired or invalid. Please sign in again.') {
+    resetSessionState(message);
+  }
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    void fetchJsonWithTimeout(`${endpoint}/auth/boot`, {})
+      .then((raw) => {
+        if (!active) return;
+        const health = asRecord(raw);
+        const serverBootId = typeof health.boot_id === 'string' ? health.boot_id : '';
+        const storedBootId = loadStoredBootId();
+        if (serverBootId && storedBootId !== serverBootId) {
+          handleUnauthorized('Project restarted. Please sign in again.');
+          return;
+        }
+        if (configuredServers.trim()) void discoverApplications();
+      })
+      .catch(() => {
+        if (active) handleUnauthorized('Backend unavailable or restarted. Please sign in.');
+      });
+    return () => {
+      active = false;
+      discoveryAbortRef.current?.abort();
+    };
+    // Initial boot-id verification ensures a backend restart always returns to sign-in.
+  }, []);
+
+  async function requestJson(
+    path: string,
+    init: RequestInit = {},
+    signal?: AbortSignal,
+    overrideToken?: string,
+  ): Promise<unknown> {
+    return fetchJsonWithTimeout(`${endpoint}${path}`, init, {
+      token: overrideToken ?? token,
+      signal,
+      onUnauthorized: () => handleUnauthorized(),
+    });
+  }
+
+  async function discoverApplications(overrideToken?: string, overrideUser?: string) {
+    const activeToken = (overrideToken ?? token).trim();
     const servers = serverIds.split(',').map((value) => value.trim()).filter(Boolean);
-    if (servers.length === 0 || !token.trim()) {
-      setError('Enter a registered server ID and access token to discover sources.');
+    if (servers.length === 0 || !activeToken) {
+      setError('Enter a registered server ID and sign in (or provide an access token) to discover sources.');
+      return;
+    }
+    discoveryAbortRef.current?.abort();
+    const controller = new AbortController();
+    discoveryAbortRef.current = controller;
+    const seq = ++discoverySeqRef.current;
+
+    setConnecting(true);
+    setError('');
+    saveStoredSession(activeToken, overrideUser);
+
+    try {
+      const settled = await Promise.allSettled(
+        servers.map(async (serverId) => {
+          const payload = await requestJson(
+            `/data/${encodeURIComponent(serverId)}/applications`,
+            {},
+            controller.signal,
+            activeToken,
+          );
+          return normalizeApplications(payload).map((application) => ({ ...application, server_id: serverId }));
+        }),
+      );
+
+      if (controller.signal.aborted || seq !== discoverySeqRef.current) return;
+
+      const next: SourceApplication[] = [];
+      const failedServers: string[] = [];
+      let sawUnauthorized = false;
+
+      settled.forEach((outcome, index) => {
+        const serverId = servers[index];
+        if (outcome.status === 'fulfilled') {
+          next.push(...outcome.value);
+        } else {
+          if (outcome.reason instanceof ApiError && outcome.reason.isAuthError) {
+            sawUnauthorized = true;
+          }
+          const reasonMsg = outcome.reason instanceof Error ? outcome.reason.message : 'unreachable';
+          failedServers.push(`${serverId}: ${reasonMsg}`);
+        }
+      });
+
+      if (sawUnauthorized && next.length === 0) {
+        handleUnauthorized();
+        return;
+      }
+
+      if (next.length > 0) {
+        setApplications(next);
+        setSelected((current) =>
+          next.find((application) => application.id === current?.id && application.server_id === current?.server_id) ??
+          next[0] ??
+          null,
+        );
+      } else if (failedServers.length > 0) {
+        // Only clear if every server failed and none returned data.
+        setApplications([]);
+        setSelected(null);
+      } else {
+        setApplications([]);
+        setSelected(null);
+        setError('No applications were returned by the registered servers.');
+      }
+
+      if (failedServers.length > 0) {
+        setError(
+          next.length > 0
+            ? `Some sources failed to load (${failedServers.join('; ')}). Healthy sources remain available.`
+            : `Source discovery failed (${failedServers.join('; ')}).`,
+        );
+      }
+    } finally {
+      if (seq === discoverySeqRef.current) {
+        setConnecting(false);
+      }
+    }
+  }
+
+  async function submitAccountAuth(
+    mode: 'login' | 'register',
+    accountUsername: string,
+    accountPassword: string,
+    entToken: string,
+  ) {
+    if (!accountUsername.trim() || !accountPassword) {
+      setError('Enter a username and password.');
+      return;
+    }
+    if (mode === 'register' && !entToken.trim()) {
+      setError('Enter the enterprise access token once to create your account.');
       return;
     }
     setConnecting(true);
     setError('');
-    sessionStorage.setItem('analytics-access-token', token.trim());
     try {
-      const discovered = await Promise.all(servers.map(async (serverId) => {
-        const payload = await requestJson(`/data/${encodeURIComponent(serverId)}/applications`);
-        return normalizeApplications(payload).map((application) => ({ ...application, server_id: serverId }));
-      }));
-      const next = discovered.flat();
-      setApplications(next);
-      setSelected((current) => next.find((application) =>
-        application.id === current?.id && application.server_id === current?.server_id,
-      ) ?? next[0] ?? null);
-      if (next.length === 0) setError('No applications were returned by the registered servers.');
+      const path = mode === 'register' ? '/auth/register' : '/auth/login';
+      const body = mode === 'register'
+        ? { username: accountUsername.trim(), password: accountPassword, enterprise_token: entToken.trim() }
+        : { username: accountUsername.trim(), password: accountPassword };
+      let payload: Record<string, unknown>;
+      try {
+        const raw = await fetchJsonWithTimeout(`${endpoint}${path}`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        payload = asRecord(raw);
+      } catch (cause) {
+        if (cause instanceof ApiError) throw cause;
+        throw new Error(`Cannot reach backend at ${endpoint}. Make sure run_project.bat is running.`);
+      }
+      const nextToken = String(payload.access_token || '');
+      const nextUser = String(payload.user_id || accountUsername.trim());
+      const nextBootId = typeof payload.boot_id === 'string' ? payload.boot_id : undefined;
+      if (!nextToken) throw new Error('Authentication did not return an access token.');
+      setToken(nextToken);
+      setUserName(nextUser);
+      saveStoredSession(nextToken, nextUser, nextBootId);
+      await discoverApplications(nextToken, nextUser);
     } catch (cause) {
-      setApplications([]);
-      setSelected(null);
-      setError(cause instanceof Error ? cause.message : 'Source discovery failed.');
-    } finally {
+      setError(cause instanceof Error ? cause.message : 'Authentication failed.');
       setConnecting(false);
     }
+  }
+
+  async function submitTokenAuth(rawToken: string) {
+    const trimmed = rawToken.trim();
+    if (!trimmed) {
+      setError('Enter an enterprise access token.');
+      return;
+    }
+    try {
+      const health = asRecord(await fetchJsonWithTimeout(`${endpoint}/auth/boot`, {}));
+      const bootId = typeof health.boot_id === 'string' ? health.boot_id : undefined;
+      saveStoredSession(trimmed, 'Enterprise user', bootId);
+    } catch {
+      saveStoredSession(trimmed, 'Enterprise user');
+    }
+    setToken(trimmed);
+    setUserName('Enterprise user');
+    await discoverApplications(trimmed, 'Enterprise user');
+  }
+
+  function signOut() {
+    resetSessionState('');
   }
 
   useEffect(() => {
@@ -99,16 +289,19 @@ export function App() {
       setCapabilities([]);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     void requestJson(
       `/data/${encodeURIComponent(selected.server_id)}/applications/${encodeURIComponent(selected.id)}/capabilities`,
+      {},
+      controller.signal,
     ).then((payload) => {
-      if (!cancelled) setCapabilities(normalizeCapabilities(payload));
+      if (!controller.signal.aborted) setCapabilities(normalizeCapabilities(payload));
     }).catch((cause: unknown) => {
-      if (!cancelled) setCapabilities([]);
-      if (!cancelled && cause instanceof Error) setError(cause.message);
+      if (controller.signal.aborted) return;
+      setCapabilities([]);
+      if (cause instanceof Error) setError(cause.message);
     });
-    return () => { cancelled = true; };
+    return () => { controller.abort(); };
     // requestJson is bound to the current connection configuration.
   }, [selected?.id, selected?.server_id, token, endpoint]);
 
@@ -116,7 +309,13 @@ export function App() {
     const source = applications.find((candidate) =>
       candidate.id === application.id && candidate.server_id === (application as SourceApplication).server_id,
     );
-    if (source) setSelected(source);
+    if (source) {
+      if (source.id !== selected?.id || source.server_id !== selected?.server_id) {
+        setConversationId(makeId());
+        setError('');
+      }
+      setSelected(source);
+    }
   }
 
   async function submitRequest(event: FormEvent<HTMLFormElement>) {
@@ -157,7 +356,6 @@ export function App() {
       if (artifacts.dashboard) {
         setDashboard(artifacts.dashboard);
         setResults((current) => ({ ...current, ...artifacts.results }));
-        setActiveView('dashboard');
       }
       if (artifacts.results && Object.keys(artifacts.results).length) {
         setResults((current) => ({ ...current, ...artifacts.results }));
@@ -167,6 +365,22 @@ export function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!token) {
+    return (
+      <AuthPage
+        apiBase={apiBase}
+        serverIds={serverIds}
+        busy={connecting}
+        error={error}
+        onClearError={() => setError('')}
+        onChangeApiBase={setApiBase}
+        onChangeServerIds={setServerIds}
+        onAccountAuth={submitAccountAuth}
+        onTokenAuth={submitTokenAuth}
+      />
+    );
   }
 
   return (
@@ -208,10 +422,13 @@ export function App() {
           <span className={`status-light${token ? ' connected' : ''}`} />
           <span>{token ? `${applicationCount} sources discovered` : 'Not connected'}</span>
         </div>
+        <div className="sidebar-build-id" style={{ fontSize: '0.72rem', opacity: 0.65, padding: '0 0.75rem 0.5rem' }}>
+          Build: {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+        </div>
         <div className="user-card">
-          <span className="user-avatar">{token ? 'U' : 'G'}</span>
-          <span className="user-copy"><strong>{token ? 'Signed-in user' : 'Guest session'}</strong><small>Secure workspace</small></span>
-          <button className="icon-button user-menu" type="button" aria-label="Connection settings" onClick={() => document.getElementById('connection-panel')?.scrollIntoView({ behavior: 'smooth' })}>···</button>
+          <span className="user-avatar">{userName ? userName.slice(0, 1).toUpperCase() : (token ? 'U' : 'G')}</span>
+          <span className="user-copy"><strong>{userName || (token ? 'Signed-in user' : 'Guest session')}</strong><small>{token ? 'Authenticated' : 'Sign in required'}</small></span>
+          <button className="text-action" type="button" onClick={signOut} aria-label="Sign out">Sign Out</button>
         </div>
       </aside>
 
@@ -228,18 +445,14 @@ export function App() {
           <section id="connection-panel" className="connection-card">
             <div className="connection-copy">
               <span className="eyebrow">DATA CONNECTION</span>
-              <strong>{selected ? `Connected to ${selected.name}` : 'Connect your data workspace'}</strong>
+              <strong>{selected ? `Connected to ${selected.name}` : 'Select or refresh data sources'}</strong>
               <span>{selected ? `${capabilities.length} capabilities available · ${selected.server_id}` : 'Discover registered MCP applications to get started.'}</span>
             </div>
             <div className="connection-controls">
-              <label className="sr-only" htmlFor="api-origin">API address</label>
-              <input id="api-origin" value={apiBase} onChange={(event) => setApiBase(event.target.value)} placeholder="API base URL (optional)" />
               <label className="sr-only" htmlFor="server-ids">Server IDs</label>
               <input id="server-ids" value={serverIds} onChange={(event) => setServerIds(event.target.value)} placeholder="Registered server IDs" />
-              <label className="sr-only" htmlFor="access-token">Access token</label>
-              <input id="access-token" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Enterprise access token" type="password" autoComplete="current-password" />
               <button className="connect-button" type="button" onClick={() => void discoverApplications()} disabled={connecting}>
-                {connecting ? <span className="button-spinner" /> : null}{connecting ? 'Connecting' : 'Connect'}
+                {connecting ? <span className="button-spinner" /> : null}{connecting ? 'Refreshing' : 'Refresh Sources'}
               </button>
             </div>
           </section>
@@ -302,9 +515,9 @@ function ConversationWorkspace({
             )}
             <div className="suggestion-heading"><span>START WITH A QUESTION</span><span className="suggestion-rule" /></div>
             <div className="suggestion-grid">
-              <Suggestion icon="↗" title="Find a pattern" detail="What is changing over time?" onClick={setDraft} />
-              <Suggestion icon="◫" title="Compare groups" detail="How do categories differ?" onClick={setDraft} />
-              <Suggestion icon="⌁" title="Understand a shift" detail="What might explain this change?" onClick={setDraft} />
+              <Suggestion icon="↗" title="Trend over time" detail="Show total value over time" onClick={setDraft} />
+              <Suggestion icon="◫" title="Compare groups" detail="Count records by category" onClick={setDraft} />
+              <Suggestion icon="⌁" title="Top performers" detail="Show top 5 records by value" onClick={setDraft} />
             </div>
           </div>
         ) : (
@@ -431,122 +644,4 @@ function NavGlyph({ kind }: { kind: 'conversation' | 'dashboard' }) {
   ) : (
     <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.75" y="3" width="6" height="5.5" rx="1" /><rect x="11.25" y="3" width="6" height="3" rx="1" /><rect x="11.25" y="8.5" width="6" height="8.5" rx="1" /><rect x="2.75" y="11" width="6" height="6" rx="1" /></svg>
   );
-}
-
-function normalizeCapabilities(payload: unknown): RegisteredCapability[] {
-  const record = asRecord(payload);
-  const list = Array.isArray(payload) ? payload : record.capabilities ?? record.tools ?? [];
-  return Array.isArray(list) ? list.filter((item): item is RegisteredCapability => Boolean(item) && typeof item === 'object') : [];
-}
-
-function extractAnalytics(value: unknown): AnalyticsResult | null {
-  const record = asRecord(value);
-  const result = asRecord(record.result);
-  const visualization = asRecord(record.visualization);
-  if (Array.isArray(result.columns) && Array.isArray(result.rows) && typeof visualization.mark === 'string') {
-    return value as AnalyticsResult;
-  }
-  if (isQueryResult(record) && typeof visualization.mark === 'string') {
-    return { result: record as unknown as AnalyticsResult['result'], visualization: visualization as unknown as AnalyticsResult['visualization'] };
-  }
-  return null;
-}
-
-function isQueryResult(value: Record<string, unknown>): boolean {
-  return Array.isArray(value.columns) && Array.isArray(value.rows);
-}
-
-function collectArtifacts(value: unknown): { analytics: AnalyticsResult | null; dashboard: DashboardSpec | null; results: Record<string, AnalyticsResult> } {
-  const visited = new Set<object>();
-  const found: { analytics: AnalyticsResult | null; dashboard: DashboardSpec | null; results: Record<string, AnalyticsResult> } = { analytics: null, dashboard: null, results: {} };
-  const visit = (candidate: unknown) => {
-    if (!candidate || typeof candidate !== 'object' || visited.has(candidate)) return;
-    visited.add(candidate);
-    const record = candidate as Record<string, unknown>;
-    const analytics = extractAnalytics(candidate);
-    if (analytics) found.analytics = analytics;
-    if (isDashboard(record.dashboard)) found.dashboard = record.dashboard;
-    if (isDashboard(record)) found.dashboard = record as unknown as DashboardSpec;
-    if (record.artifact_id && analytics && typeof record.artifact_id === 'string') found.results[record.artifact_id] = analytics;
-    for (const [key, child] of Object.entries(record)) {
-      if (key === 'results' && child && typeof child === 'object' && !Array.isArray(child)) {
-        for (const [artifactId, artifact] of Object.entries(child as Record<string, unknown>)) {
-          const result = extractAnalytics(artifact);
-          if (result) found.results[artifactId] = result;
-        }
-      }
-      visit(child);
-    }
-  };
-  visit(value);
-  if (found.analytics && !Object.keys(found.results).length) found.results['latest-result'] = found.analytics;
-  return found;
-}
-
-function isDashboard(value: unknown): value is DashboardSpec {
-  const record = asRecord(value);
-  return typeof record.title === 'string' && Array.isArray(record.widgets) && typeof record.grid_columns === 'number';
-}
-
-function responseText(value: unknown): string {
-  const record = asRecord(value);
-  for (const key of ['summary', 'message', 'clarification']) {
-    if (typeof record[key] === 'string' && record[key]) return record[key] as string;
-  }
-  if (record.result && typeof record.result === 'object') return 'Your analysis is ready.';
-  return 'Your request has been processed.';
-}
-
-function readError(payload: unknown, status: number): string {
-  const record = asRecord(payload);
-  const detail = asRecord(record.detail);
-  if (typeof detail.message === 'string') return detail.message;
-  return `Request failed (${status}). Check the connection and access policy.`;
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.flatMap((item) => typeof item === 'string' ? [item] : []) : [];
-}
-
-function collectNarratives(value: unknown): Array<{ title: string; values: string[] }> {
-  const found = new Map<string, string[]>();
-  const visited = new Set<object>();
-  const visit = (candidate: unknown) => {
-    if (!candidate || typeof candidate !== 'object' || visited.has(candidate)) return;
-    visited.add(candidate);
-    if (Array.isArray(candidate)) {
-      candidate.forEach(visit);
-      return;
-    }
-    for (const [key, child] of Object.entries(candidate as Record<string, unknown>)) {
-      if (isNarrativeKey(key)) {
-        const values = typeof child === 'string' ? [child] : stringList(child);
-        if (values.length) found.set(humanize(key), [...(found.get(humanize(key)) ?? []), ...values]);
-      }
-      visit(child);
-    }
-  };
-  visit(value);
-  return [...found.entries()].map(([title, values]) => ({ title, values }));
-}
-
-function isNarrativeKey(key: string): boolean {
-  return ['insight', 'insights', 'recommendation', 'recommendations', 'interpretation']
-    .includes(key.toLocaleLowerCase());
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-function humanize(value: string): string {
-  return value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-function makeId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function formatClock(value: string): string {
-  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(value));
 }
